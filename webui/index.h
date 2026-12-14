@@ -14,6 +14,46 @@ inline const char* index_html = R"rawliteral(
 
   <!-- Main Terminal Area -->
   <main>
+    <!-- Live plotter (parses numbers from terminal output) -->
+    <section id="plot" class="plot" hidden>
+      <div class="plot-bar">
+        <div id="plot-series" class="plot-series"></div>
+        <div class="plot-ctl">
+          <select id="plot-win" title="Time window">
+            <option value="10">10 s</option>
+            <option value="60" selected>1 min</option>
+            <option value="300">5 min</option>
+            <option value="0">All</option>
+          </select>
+          <button id="plot-pause" type="button" title="Pause / resume">⏸ Pause</button>
+          <button id="plot-csv" type="button" title="Download CSV">⬇ CSV</button>
+          <button id="plot-clear" type="button" title="Clear data">✖ Clear</button>
+        </div>
+      </div>
+      <div class="plot-poll">
+        <input
+          type="text"
+          id="plot-cmd"
+          placeholder="Auto-repeat a command, e.g. temp"
+          autocapitalize="off"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false">
+        <select id="plot-every" title="Interval">
+          <option value="1000">1 s</option>
+          <option value="2000">2 s</option>
+          <option value="5000" selected>5 s</option>
+          <option value="10000">10 s</option>
+          <option value="30000">30 s</option>
+        </select>
+        <button id="plot-run" type="button">▶ Start</button>
+      </div>
+      <div class="plot-area">
+        <canvas id="plot-canvas"></canvas>
+        <div id="plot-empty" class="plot-empty">No values yet. Run e.g. <b>analogic 1</b>, or auto-repeat <b>temp</b> in 1WIRE mode. Every "name: number" line in the output becomes a curve.</div>
+      </div>
+    </section>
+
     <!-- Output area -->
     <textarea id="output" readonly></textarea>
 
@@ -28,6 +68,7 @@ inline const char* index_html = R"rawliteral(
           autocomplete="off"
           autocorrect="off"
           spellcheck="false">
+        <button id="plot-btn" type="button" title="Live plotter">📈 Plot</button>
         <button id="ai-btn" type="button" title="Open Pirate Assistant">✨ AI</button>
         <button id="files-btn" type="button" title="Manage files">📁 Files</button>
       </div>

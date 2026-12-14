@@ -648,6 +648,8 @@ function connectSocket() {
     const output = byId("output");
     let rawData = String(event.data ?? "");
 
+    if (!bridgeMode) plotFeed(rawData);
+
     if (rawData.includes("Bridge: Stopped by user.")) {
       bridgeMode = false;
       console.log("[WebSocket] Bridge mode exited.");
@@ -1751,6 +1753,7 @@ window.addEventListener("DOMContentLoaded", function () {
   }, 0);
 
   bindTerminalEvents();
+  bindPlotEvents();
   bindAiEvents();
   updateApiKeyStatusDot();
   bindMobileViewportFix();
@@ -1763,4 +1766,310 @@ window.addEventListener("DOMContentLoaded", function () {
     setAiStatus("No Gemini API key configured yet.", "info");
   }
 });
+
+/* =========================================================
+   LIVE PLOTTER
+   Parses "name: number [unit]" values from the terminal
+   output and draws them as live curves, one lane per series.
+   ========================================================= */
+
+const PLOT_COLORS = ["#00ff00", "#00ffcc", "#ffdc7d", "#ff6b9a", "#7aa2ff", "#ff9f43", "#c38bff", "#4dd0e1"];
+const PLOT_MAX_SERIES = 8;
+const PLOT_MAX_POINTS = 6000;
+const PLOT_MAX_LANES = 4;
+
+const plot = {
+  series: new Map(),
+  order: [],
+  buf: "",
+  paused: false,
+  pausedAt: 0,
+  t0: performance.now(),
+  open: false,
+  raf: 0,
+  tick: null,
+  poll: null
+};
+
+function plotNow() {
+  return (performance.now() - plot.t0) / 1000;
+}
+
+function plotGetSeries(name) {
+  let s = plot.series.get(name);
+  if (!s) {
+    if (plot.order.length >= PLOT_MAX_SERIES) return null;
+    const visibleCount = plot.order.filter(n => plot.series.get(n).visible).length;
+    s = {
+      name,
+      color: PLOT_COLORS[plot.order.length % PLOT_COLORS.length],
+      pts: [],
+      visible: visibleCount < PLOT_MAX_LANES
+    };
+    plot.series.set(name, s);
+    plot.order.push(name);
+    renderPlotChips();
+  }
+  return s;
+}
+
+function plotAdd(name, value) {
+  if (plot.paused || !isFinite(value)) return;
+  const s = plotGetSeries(name);
+  if (!s) return;
+  s.pts.push([plotNow(), value]);
+  if (s.pts.length > PLOT_MAX_POINTS) s.pts.splice(0, s.pts.length - PLOT_MAX_POINTS);
+  plotSchedule();
+}
+
+const PLOT_LINE_RE = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9 _.\-\/#]*?)\s*[:=]\s*(-?\d+(?:\.\d+)?)(?![\w.])(?:\s*([A-Za-z°%µ]{1,4})(?![A-Za-z]))?(?:\s*\(\s*(-?\d+(?:\.\d+)?)\s*([A-Za-z°%µ]{1,4})\s*\))?/g;
+
+function plotParseLine(line) {
+  let text = stripAnsi(line).replace(/^\s*[A-Z0-9_\-]+>\s*/, "").trim();
+  if (!text) return;
+
+  if (/^-?\d+(\.\d+)?$/.test(text)) {
+    plotAdd("value", parseFloat(text));
+    return;
+  }
+
+  PLOT_LINE_RE.lastIndex = 0;
+  let m;
+  while ((m = PLOT_LINE_RE.exec(text)) !== null) {
+    const label = m[1].trim().replace(/\s+/g, " ");
+    if (label.length < 2 || label.length > 40) continue;
+    plotAdd(m[3] ? label + " [" + m[3] + "]" : label, parseFloat(m[2]));
+    if (m[4] !== undefined) plotAdd(label + " [" + m[5] + "]", parseFloat(m[4]));
+  }
+}
+
+function plotFeed(chunk) {
+  plot.buf += normalizeLineEndings(chunk);
+  const lines = plot.buf.split("\n");
+  plot.buf = lines.pop();
+  if (plot.buf.length > 512) plot.buf = "";
+  for (const line of lines) plotParseLine(line);
+}
+
+function renderPlotChips() {
+  const box = byId("plot-series");
+  if (!box) return;
+  box.innerHTML = plot.order.map((name, i) => {
+    const s = plot.series.get(name);
+    return '<button type="button" class="plot-chip" data-i="' + i + '" aria-pressed="' + s.visible + '" title="Show / hide">' +
+      '<i style="background:' + s.color + '"></i>' + escapeHtml(name) + '</button>';
+  }).join("");
+}
+
+function plotSchedule() {
+  if (!plot.open || plot.raf) return;
+  plot.raf = requestAnimationFrame(() => {
+    plot.raf = 0;
+    drawPlot();
+  });
+}
+
+function plotFmt(v) {
+  const a = Math.abs(v);
+  if (a >= 10000) return v.toExponential(2);
+  if (a >= 100 || Number.isInteger(v)) return String(Math.round(v * 10) / 10);
+  if (a >= 1) return v.toFixed(2);
+  return v.toPrecision(3);
+}
+
+function drawPlot() {
+  const cv = byId("plot-canvas");
+  const empty = byId("plot-empty");
+  if (!cv) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const vis = plot.order.map(n => plot.series.get(n)).filter(s => s.visible && s.pts.length).slice(0, PLOT_MAX_LANES);
+  if (empty) empty.style.display = vis.length ? "none" : "flex";
+  if (!vis.length) return;
+
+  const win = parseInt(byId("plot-win")?.value || "60", 10);
+  const tEnd = plot.paused ? plot.pausedAt : plotNow();
+  let tStart = tEnd - win;
+  if (!win) {
+    tStart = Math.min(...vis.map(s => s.pts[0][0]));
+    if (tEnd - tStart < 1) tStart = tEnd - 1;
+  }
+  const span = tEnd - tStart;
+
+  const padL = 56, padR = 10, axisH = 18, gap = 8;
+  const laneH = (h - axisH - gap * (vis.length - 1)) / vis.length;
+  const plotW = w - padL - padR;
+  const xOf = t => padL + ((t - tStart) / span) * plotW;
+
+  ctx.font = "11px Menlo, 'Courier New', monospace";
+  ctx.textBaseline = "middle";
+
+  vis.forEach((s, li) => {
+    const top = li * (laneH + gap);
+    const pts = s.pts.filter(p => p[0] >= tStart - span * 0.02);
+    const last = s.pts[s.pts.length - 1];
+    let lo = Infinity, hi = -Infinity;
+    for (const p of pts) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; }
+    if (!isFinite(lo)) { lo = hi = last[1]; }
+    if (hi - lo < 1e-9) { const d = Math.abs(hi) * 0.05 || 1; lo -= d; hi += d; }
+    const pad = (hi - lo) * 0.08;
+    lo -= pad; hi += pad;
+    const yOf = v => top + 4 + (1 - (v - lo) / (hi - lo)) * (laneH - 8);
+
+    ctx.fillStyle = "#141414";
+    ctx.fillRect(padL, top, plotW, laneH);
+
+    ctx.strokeStyle = "#2a2a2a";
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#8a8a8a";
+    ctx.textAlign = "right";
+    for (let k = 0; k <= 2; k++) {
+      const v = lo + ((hi - lo) * k) / 2;
+      const y = Math.round(yOf(v)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+      if (laneH > 40 || k !== 1) ctx.fillText(plotFmt(v), padL - 6, y);
+    }
+
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, top, plotW, laneH); ctx.clip();
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    const step = Math.max(1, Math.floor(pts.length / (plotW * 2)));
+    for (let i = 0; i < pts.length; i += step) {
+      const x = xOf(pts[i][0]), y = yOf(pts[i][1]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    if (pts.length === 1) {
+      ctx.fillStyle = s.color;
+      ctx.beginPath(); ctx.arc(xOf(pts[0][0]), yOf(pts[0][1]), 3, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+
+    const label = s.name + "  " + plotFmt(last[1]);
+    ctx.textAlign = "left";
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = "rgba(15,15,15,0.85)";
+    ctx.fillRect(padL + 4, top + 3, tw + 10, 17);
+    ctx.fillStyle = s.color;
+    ctx.fillText(label, padL + 9, top + 12);
+  });
+
+  ctx.fillStyle = "#8a8a8a";
+  ctx.textAlign = "center";
+  const ticks = Math.max(2, Math.min(6, Math.floor(plotW / 90)));
+  for (let k = 0; k <= ticks; k++) {
+    const t = tStart + (span * k) / ticks;
+    const rel = t - tEnd;
+    const txt = Math.abs(rel) < 0.05 ? "now" : (Math.abs(rel) >= 120 ? (rel / 60).toFixed(1) + "m" : Math.round(rel) + "s");
+    const x = Math.min(Math.max(xOf(t), padL + 14), padL + plotW - 14);
+    ctx.fillText(txt, x, h - axisH / 2);
+  }
+}
+
+function plotDownloadCsv() {
+  const rows = ["time_s,series,value"];
+  for (const name of plot.order) {
+    const s = plot.series.get(name);
+    const safe = '"' + name.replace(/"/g, '""') + '"';
+    for (const p of s.pts) rows.push(p[0].toFixed(3) + "," + safe + "," + p[1]);
+  }
+  const blob = new Blob([rows.join("\n") + "\n"], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "bitpirate-plot.csv";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+function plotClear() {
+  plot.series.clear();
+  plot.order = [];
+  plot.t0 = performance.now();
+  plot.pausedAt = 0;
+  renderPlotChips();
+  drawPlot();
+}
+
+function plotStopPoll() {
+  if (plot.poll) clearInterval(plot.poll);
+  plot.poll = null;
+  const btn = byId("plot-run");
+  if (btn) { btn.textContent = "▶ Start"; btn.classList.remove("running"); }
+}
+
+function plotTogglePoll() {
+  if (plot.poll) { plotStopPoll(); return; }
+  const cmd = safeTrim(byId("plot-cmd")?.value || "");
+  if (!cmd) { byId("plot-cmd")?.focus(); return; }
+  const every = parseInt(byId("plot-every")?.value || "5000", 10);
+  const send = () => {
+    if (!sendSingleCommand(cmd, { addHistory: false, printToTerminal: false, clearInput: false })) plotStopPoll();
+  };
+  send();
+  plot.poll = setInterval(send, every);
+  const btn = byId("plot-run");
+  if (btn) { btn.textContent = "■ Stop"; btn.classList.add("running"); }
+}
+
+function togglePlotPanel(force) {
+  const panel = byId("plot");
+  const btn = byId("plot-btn");
+  if (!panel) return;
+  plot.open = typeof force === "boolean" ? force : panel.hidden;
+  panel.hidden = !plot.open;
+  if (btn) btn.setAttribute("aria-pressed", String(plot.open));
+  clearInterval(plot.tick);
+  plot.tick = null;
+  if (plot.open) {
+    plot.tick = setInterval(plotSchedule, 500);
+    plotSchedule();
+  }
+  const output = byId("output");
+  if (output) output.scrollTop = output.scrollHeight;
+}
+
+function bindPlotEvents() {
+  byId("plot-btn")?.addEventListener("click", () => togglePlotPanel());
+  byId("plot-series")?.addEventListener("click", e => {
+    const chip = e.target.closest(".plot-chip");
+    if (!chip) return;
+    const s = plot.series.get(plot.order[+chip.dataset.i]);
+    if (!s) return;
+    s.visible = !s.visible;
+    chip.setAttribute("aria-pressed", String(s.visible));
+    plotSchedule();
+  });
+  byId("plot-win")?.addEventListener("change", plotSchedule);
+  byId("plot-pause")?.addEventListener("click", e => {
+    plot.paused = !plot.paused;
+    if (plot.paused) plot.pausedAt = plotNow();
+    e.currentTarget.textContent = plot.paused ? "▶ Resume" : "⏸ Pause";
+    plotSchedule();
+  });
+  byId("plot-csv")?.addEventListener("click", plotDownloadCsv);
+  byId("plot-clear")?.addEventListener("click", plotClear);
+  byId("plot-run")?.addEventListener("click", plotTogglePoll);
+  byId("plot-cmd")?.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); plotTogglePoll(); }
+  });
+  const cv = byId("plot-canvas");
+  if (cv && window.ResizeObserver) {
+    const plotResizeObserver = new ResizeObserver(plotSchedule);
+    plotResizeObserver.observe(cv);
+  }
+}
 )rawliteral";

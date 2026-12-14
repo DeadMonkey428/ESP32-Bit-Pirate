@@ -144,7 +144,7 @@ main {
 .input-wrap input[type="text"] {
   width: 100%;
   padding: 10px;
-  padding-right: 160px;
+  padding-right: 250px;
   background-color: #1c1c1c;
   color: #00ff00;
   border: 1px solid #333;
@@ -954,6 +954,7 @@ button:hover {
   }
 
   #ai-btn,
+  #plot-btn,
   #files-btn {
     width: 38px;
     min-width: 38px;
@@ -972,6 +973,13 @@ button:hover {
 
   #ai-btn::before {
     content: "✨";
+    font-size: 1rem;
+    line-height: 1;
+    text-indent: 0;
+  }
+
+  #plot-btn::before {
+    content: "📈";
     font-size: 1rem;
     line-height: 1;
     text-indent: 0;
@@ -1034,8 +1042,21 @@ button:hover {
     right: 10px;
   }
 
+  #plot-btn {
+    right: 98px;
+  }
+
   .input-wrap input[type="text"] {
-    padding-right: 100px;
+    padding-right: 144px;
+  }
+
+  .plot {
+    height: 40dvh;
+  }
+
+  .plot-ctl button,
+  .plot-poll button {
+    padding: 0 8px;
   }
     
   .history-area {
@@ -1084,5 +1105,167 @@ button:hover {
   .modal {
     width: calc(100vw - 16px);
   }
+}
+
+/* =========================
+   Live plotter
+   ========================= */
+#plot-btn {
+  position: absolute;
+  top: 50%;
+  right: 162px;
+  transform: translateY(-50%);
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.9rem;
+  line-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #444;
+  border-radius: 6px;
+  background: linear-gradient(145deg, #2a2a2a, #1a1a1a);
+  color: #ffdc7d;
+  cursor: pointer;
+  z-index: 2;
+}
+
+#plot-btn[aria-pressed="true"] {
+  border-color: #00ffcc;
+  box-shadow: 0 0 6px #00ffcc66;
+}
+
+.plot[hidden] {
+  display: none !important;
+}
+
+.plot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  height: 45dvh;
+  min-height: 220px;
+  padding: 8px;
+  background: linear-gradient(145deg, #1a1a1a, #0f0f0f);
+  border: 1px solid #00ffcc;
+  border-radius: 8px;
+  box-shadow: 0 0 5px #00ffcc44;
+}
+
+.plot-bar,
+.plot-poll {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plot-series {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.plot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  border-radius: 15px;
+  color: #e0e0e0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plot-chip i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.plot-chip[aria-pressed="false"] {
+  opacity: 0.45;
+}
+
+.plot-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plot-ctl button,
+.plot-poll button,
+.plot select {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 0.85rem;
+  border-radius: 6px;
+}
+
+.plot select {
+  background: #1c1c1c;
+  color: #00ff00;
+  border: 1px solid #444;
+  font-family: inherit;
+}
+
+#plot-cmd {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  background-color: #1c1c1c;
+  color: #00ff00;
+  border: 1px solid #333;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 16px;
+  outline: none;
+}
+
+#plot-cmd:focus {
+  border-color: #00ffcc;
+}
+
+#plot-run.running {
+  color: #ff6b6b;
+  border-color: #ff6b6b;
+}
+
+.plot-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+#plot-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.plot-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px;
+  color: #8a8a8a;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.plot-empty b {
+  color: #00ff00;
+  font-weight: normal;
 }
 )rawliteral";
