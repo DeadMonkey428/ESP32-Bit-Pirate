@@ -1268,4 +1268,53 @@ button:hover {
   color: #00ff00;
   font-weight: normal;
 }
+
+.plot-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.plot-tabs button {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 0.85rem;
+  border-radius: 6px;
+}
+
+.plot-tabs button[aria-pressed="true"],
+#logic-live[aria-pressed="true"] {
+  border-color: #00ffcc;
+  color: #00ffcc;
+  box-shadow: 0 0 6px #00ffcc44;
+}
+
+#logic-ctl[hidden],
+#curves-bar[hidden],
+#curves-poll[hidden] {
+  display: none;
+}
+
+.plot-lbl {
+  font-size: 0.85rem;
+  color: #8a8a8a;
+}
+
+#logic-pin {
+  width: 64px;
+  height: 32px;
+  padding: 0 8px;
+  background-color: #1c1c1c;
+  color: #00ff00;
+  border: 1px solid #333;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 16px;
+}
+
+.logic-stats {
+  flex: 1 1 100%;
+  font-size: 0.8rem;
+  color: #ffdc7d;
+  min-height: 1em;
+}
 )rawliteral";

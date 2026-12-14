@@ -17,6 +17,31 @@ inline const char* index_html = R"rawliteral(
     <!-- Live plotter (parses numbers from terminal output) -->
     <section id="plot" class="plot" hidden>
       <div class="plot-bar">
+        <div class="plot-tabs" role="group" aria-label="Plot view">
+          <button id="plot-tab-curves" type="button" aria-pressed="true">📈 Curves</button>
+          <button id="plot-tab-logic" type="button" aria-pressed="false">⎍ Logic</button>
+        </div>
+      </div>
+      <div id="logic-ctl" class="plot-poll" hidden>
+        <label class="plot-lbl" for="logic-pin">GPIO</label>
+        <input type="number" id="logic-pin" min="0" max="48" value="6" inputmode="numeric">
+        <select id="logic-samples" title="Samples">
+          <option value="256">256 samples</option>
+          <option value="512">512 samples</option>
+          <option value="1024" selected>1024 samples</option>
+        </select>
+        <select id="logic-delay" title="Delay between samples">
+          <option value="0">max speed</option>
+          <option value="10">10 µs</option>
+          <option value="100" selected>100 µs</option>
+          <option value="1000">1 ms</option>
+          <option value="5000">5 ms</option>
+        </select>
+        <button id="logic-cap" type="button">● Capture</button>
+        <button id="logic-live" type="button" aria-pressed="false">↻ Live</button>
+        <span id="logic-stats" class="logic-stats"></span>
+      </div>
+      <div id="curves-bar" class="plot-bar">
         <div id="plot-series" class="plot-series"></div>
         <div class="plot-ctl">
           <select id="plot-win" title="Time window">
@@ -30,7 +55,7 @@ inline const char* index_html = R"rawliteral(
           <button id="plot-clear" type="button" title="Clear data">✖ Clear</button>
         </div>
       </div>
-      <div class="plot-poll">
+      <div id="curves-poll" class="plot-poll">
         <input
           type="text"
           id="plot-cmd"

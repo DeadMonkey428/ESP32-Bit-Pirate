@@ -1828,6 +1828,11 @@ function plotParseLine(line) {
   let text = stripAnsi(line).replace(/^\s*[A-Z0-9_\-]+>\s*/, "").trim();
   if (!text) return;
 
+  if (text.startsWith("LogicCap")) {
+    logicParseLine(text);
+    return;
+  }
+
   if (/^-?\d+(\.\d+)?$/.test(text)) {
     plotAdd("value", parseFloat(text));
     return;
@@ -1892,6 +1897,11 @@ function drawPlot() {
   const ctx = cv.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
+
+  if (plot.view === "logic") {
+    drawLogic(ctx, w, h, empty);
+    return;
+  }
 
   const vis = plot.order.map(n => plot.series.get(n)).filter(s => s.visible && s.pts.length).slice(0, PLOT_MAX_LANES);
   if (empty) empty.style.display = vis.length ? "none" : "flex";
@@ -2063,6 +2073,12 @@ function bindPlotEvents() {
   byId("plot-csv")?.addEventListener("click", plotDownloadCsv);
   byId("plot-clear")?.addEventListener("click", plotClear);
   byId("plot-run")?.addEventListener("click", plotTogglePoll);
+  byId("plot-tab-curves")?.addEventListener("click", () => setPlotView("curves"));
+  byId("plot-tab-logic")?.addEventListener("click", () => setPlotView("logic"));
+  byId("logic-cap")?.addEventListener("click", logicCapture);
+  byId("logic-live")?.addEventListener("click", logicToggleLive);
+  const emptyBox = byId("plot-empty");
+  if (emptyBox) PLOT_EMPTY_CURVES = emptyBox.innerHTML;
   byId("plot-cmd")?.addEventListener("keydown", e => {
     if (e.key === "Enter") { e.preventDefault(); plotTogglePoll(); }
   });
@@ -2071,5 +2087,218 @@ function bindPlotEvents() {
     const plotResizeObserver = new ResizeObserver(plotSchedule);
     plotResizeObserver.observe(cv);
   }
+}
+
+/* =========================================================
+   LOGIC VIEW
+   Uses the firmware command "logiccap <gpio> [samples] [delay_us]",
+   which prints the samples as a hex string (MSB first) plus timing.
+   ========================================================= */
+
+let PLOT_EMPTY_CURVES = "";
+const PLOT_EMPTY_LOGIC = "No capture yet. Pick a GPIO and press <b>● Capture</b>, or <b>↻ Live</b> to capture every second.";
+const LOGIC_MAX_CAPS = 4;
+
+const logic = {
+  caps: [],
+  pending: null,
+  lastPin: null,
+  live: null
+};
+
+plot.view = "curves";
+
+function logicParseLine(text) {
+  let m = text.match(/^LogicCap:\s*(\d+)\s*samples:\s*([0-9A-Fa-f]*)/);
+  if (m) {
+    if (logic.pending) logicFinish(logic.pending.delay);
+    const n = parseInt(m[1], 10);
+    const bits = new Uint8Array(n);
+    const hex = m[2];
+    for (let i = 0; i < n; i++) {
+      const nib = parseInt(hex[i >> 2] || "0", 16);
+      bits[i] = (nib >> (3 - (i & 3))) & 1;
+    }
+    logic.pending = { pin: logic.lastPin, n, bits, delay: logic.pendingDelay ?? 100 };
+    return;
+  }
+  m = text.match(/delay_us=(\d+).*?elapsed_us=(\d+)/);
+  if (m && logic.pending) {
+    logic.pending.elapsed = parseInt(m[2], 10);
+    logicFinish(parseInt(m[1], 10));
+  }
+}
+
+function logicFinish(delay) {
+  const c = logic.pending;
+  logic.pending = null;
+  if (!c) return;
+  const dur = c.elapsed || delay * Math.max(1, c.n - 1);
+  c.periodUs = c.n > 1 ? dur / (c.n - 1) : delay;
+  c.durUs = c.periodUs * c.n;
+  c.stats = logicStats(c);
+  logic.caps.unshift(c);
+  if (logic.caps.length > LOGIC_MAX_CAPS) logic.caps.length = LOGIC_MAX_CAPS;
+  const st = byId("logic-stats");
+  if (st) st.textContent = logicLabel(c);
+  plotSchedule();
+}
+
+function logicStats(c) {
+  let highs = 0;
+  const rises = [];
+  let falls = 0;
+  let minPulse = Infinity, runStart = 0;
+  for (let i = 0; i < c.n; i++) {
+    highs += c.bits[i];
+    if (i > 0 && c.bits[i] !== c.bits[i - 1]) {
+      if (c.bits[i]) rises.push(i); else falls++;
+      if (runStart > 0) minPulse = Math.min(minPulse, i - runStart);
+      runStart = i;
+    }
+  }
+  let freq = null;
+  if (rises.length >= 2) {
+    const perSamples = (rises[rises.length - 1] - rises[0]) / (rises.length - 1);
+    freq = 1e6 / (perSamples * c.periodUs);
+  }
+  return {
+    duty: highs / c.n,
+    edges: rises.length + falls,
+    freq,
+    minPulseUs: isFinite(minPulse) ? minPulse * c.periodUs : null
+  };
+}
+
+function logicFmtUs(us) {
+  if (us < 1000) return (Math.round(us * 10) / 10) + " µs";
+  if (us < 1e6) return (Math.round(us / 100) / 10) + " ms";
+  return (Math.round(us / 1e5) / 10) + " s";
+}
+
+function logicFmtHz(hz) {
+  if (hz >= 1000) return (Math.round(hz / 10) / 100) + " kHz";
+  return (Math.round(hz * 100) / 100) + " Hz";
+}
+
+function logicLabel(c) {
+  const s = c.stats;
+  const parts = [
+    (c.pin !== null ? "GPIO " + c.pin : "GPIO ?"),
+    c.n + " × " + logicFmtUs(c.periodUs),
+    "high " + Math.round(s.duty * 100) + "%",
+    s.edges + " edges"
+  ];
+  if (s.freq) parts.push("≈ " + logicFmtHz(s.freq));
+  if (s.minPulseUs) parts.push("min pulse " + logicFmtUs(s.minPulseUs));
+  return parts.join(" · ");
+}
+
+function drawLogic(ctx, w, h, empty) {
+  if (empty) empty.style.display = logic.caps.length ? "none" : "flex";
+  if (!logic.caps.length) return;
+
+  const caps = logic.caps;
+  const padL = 10, padR = 10, axisH = 18, gap = 8;
+  const laneH = (h - axisH - gap * (caps.length - 1)) / caps.length;
+  const plotW = w - padL - padR;
+
+  ctx.font = "11px Menlo, 'Courier New', monospace";
+  ctx.textBaseline = "middle";
+
+  caps.forEach((c, li) => {
+    const top = li * (laneH + gap);
+    const yHi = top + Math.max(22, laneH * 0.3);
+    const yLo = top + laneH - Math.max(6, laneH * 0.12);
+    const color = li === 0 ? "#00ff00" : "#2e8b57";
+
+    ctx.fillStyle = "#141414";
+    ctx.fillRect(padL, top, plotW, laneH);
+
+    ctx.strokeStyle = "#2a2a2a";
+    ctx.lineWidth = 1;
+    for (let k = 1; k < 10; k++) {
+      const x = Math.round(padL + (plotW * k) / 10) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + laneH); ctx.stroke();
+    }
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    const dx = plotW / c.n;
+    let prevY = c.bits[0] ? yHi : yLo;
+    ctx.moveTo(padL, prevY);
+    for (let i = 1; i < c.n; i++) {
+      const y = c.bits[i] ? yHi : yLo;
+      const x = padL + i * dx;
+      if (y !== prevY) { ctx.lineTo(x, prevY); ctx.lineTo(x, y); prevY = y; }
+    }
+    ctx.lineTo(padL + plotW, prevY);
+    ctx.stroke();
+
+    const label = (li === 0 ? "" : "prev  ") + logicLabel(c);
+    ctx.textAlign = "left";
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = "rgba(15,15,15,0.85)";
+    ctx.fillRect(padL + 4, top + 3, Math.min(tw + 10, plotW - 8), 17);
+    ctx.fillStyle = li === 0 ? "#ffdc7d" : "#8a8a8a";
+    ctx.fillText(label, padL + 9, top + 12);
+  });
+
+  const c0 = caps[0];
+  ctx.fillStyle = "#8a8a8a";
+  ctx.textAlign = "center";
+  const ticks = Math.max(2, Math.min(5, Math.floor(plotW / 110)));
+  for (let k = 0; k <= ticks; k++) {
+    const x = Math.min(Math.max(padL + (plotW * k) / ticks, padL + 24), padL + plotW - 24);
+    ctx.fillText(logicFmtUs((c0.durUs * k) / ticks), x, h - axisH / 2);
+  }
+}
+
+function logicCapture() {
+  const pin = parseInt(byId("logic-pin")?.value, 10);
+  const samples = parseInt(byId("logic-samples")?.value || "1024", 10);
+  const delay = parseInt(byId("logic-delay")?.value || "100", 10);
+  if (!(pin >= 0 && pin <= 48)) { byId("logic-pin")?.focus(); return false; }
+  logic.lastPin = pin;
+  logic.pendingDelay = delay;
+  return sendSingleCommand("logiccap " + pin + " " + samples + " " + delay, {
+    addHistory: false,
+    printToTerminal: false,
+    clearInput: false
+  });
+}
+
+function logicStopLive() {
+  if (logic.live) clearTimeout(logic.live);
+  logic.live = null;
+  byId("logic-live")?.setAttribute("aria-pressed", "false");
+}
+
+function logicToggleLive() {
+  if (logic.live) { logicStopLive(); return; }
+  byId("logic-live")?.setAttribute("aria-pressed", "true");
+  const loop = () => {
+    if (!logicCapture()) { logicStopLive(); return; }
+    const samples = parseInt(byId("logic-samples")?.value || "1024", 10);
+    const delay = parseInt(byId("logic-delay")?.value || "100", 10);
+    const captureMs = (samples * Math.max(delay, 1)) / 1000;
+    logic.live = setTimeout(loop, Math.max(1000, captureMs + 700));
+  };
+  loop();
+}
+
+function setPlotView(view) {
+  plot.view = view;
+  const isLogic = view === "logic";
+  byId("plot-tab-curves")?.setAttribute("aria-pressed", String(!isLogic));
+  byId("plot-tab-logic")?.setAttribute("aria-pressed", String(isLogic));
+  const show = (id, on) => { const el = byId(id); if (el) el.hidden = !on; };
+  show("logic-ctl", isLogic);
+  show("curves-bar", !isLogic);
+  show("curves-poll", !isLogic);
+  const empty = byId("plot-empty");
+  if (empty) empty.innerHTML = isLogic ? PLOT_EMPTY_LOGIC : PLOT_EMPTY_CURVES;
+  plotSchedule();
 }
 )rawliteral";
